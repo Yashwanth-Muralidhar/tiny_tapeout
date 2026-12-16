@@ -1,8 +1,7 @@
-import os
 import random
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, Timer
+from cocotb.triggers import FallingEdge, Timer
 
 
 Q = 3329
@@ -94,17 +93,17 @@ async def start_clock(dut):
 
     dut.rst_n.value = 1
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
 
 async def reset_dut(dut):
     dut.rst_n.value = 0
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
     dut.rst_n.value = 1
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
 
 async def pulse_start(dut, param, phase):
@@ -115,7 +114,7 @@ async def pulse_start(dut, param, phase):
         param=param
     )
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
     set_uio(
         dut,
@@ -123,7 +122,7 @@ async def pulse_start(dut, param, phase):
         param=param
     )
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
 
 async def pulse_wr(dut, value):
@@ -131,21 +130,21 @@ async def pulse_wr(dut, value):
 
     set_uio(dut, wr=1)
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
     set_uio(dut)
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
 
 async def pulse_rd(dut):
     set_uio(dut, rd=1)
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
     set_uio(dut)
 
-    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
 
 
 async def wait_done(dut, limit=200000):
@@ -153,7 +152,7 @@ async def wait_done(dut, limit=200000):
     stable = None
 
     for _ in range(limit):
-        await RisingEdge(dut.clk)
+        await FallingEdge(dut.clk)
 
         b = busy(dut)
         v = int(dut.uo_out.value) & 0x3
@@ -250,7 +249,7 @@ async def service_pass2(dut, regenerated, coeff_idx, limit=10000):
         if not busy(dut):
             return coeff_idx
 
-        await RisingEdge(dut.clk)
+        await FallingEdge(dut.clk)
 
     raise AssertionError(
         f"Timeout servicing pass-2 DUT: "
@@ -371,62 +370,44 @@ async def run_pass1(dut, param, seed):
         phase=0
     )
 
-    async def drain():
-        while True:
+    # The number of coefficients completed by each byte is known from the
+    # protocol, so no internal DUT state is needed (works for RTL and GL).
+    # uo_out == 0 is a legal data byte and must not be used as "no output".
+    async def wait_ready(limit=1000):
+        for _ in range(limit):
+            if not busy(dut):
+                return
+            await FallingEdge(dut.clk)
+        raise AssertionError(f"{p['name']} pass1: DUT stuck busy")
 
-            is_gl = (
-                os.getenv("GATES", "").lower()
-                == "yes"
+    async def read_byte():
+        await wait_ready()
+        value = int(dut.uo_out.value)
+        await pulse_rd(dut)
+        return value
+
+    bits = 0
+    idx = 0
+
+    for n, byte in enumerate(ciphertext):
+        await wait_ready()
+        await pulse_wr(dut, byte)
+
+        d = p["du"] if n < len(c1) else p["dv"]
+        bits += 8
+
+        while bits >= d:
+            bits -= d
+            low = await read_byte()
+            high = await read_byte()
+            got = low | (high << 8)
+            exp = decompress(enc[idx], d)
+            assert got == exp, (
+                f"{p['name']} pass1 coeff {idx}: got {got}, expected {exp}"
             )
+            idx += 1
 
-            if not is_gl and hasattr(
-                dut.user_project,
-                "st"
-            ):
-                st = int(
-                    dut.user_project.st.value
-                )
-
-                if st == 5:
-                    raise AssertionError(
-                        f"{p['name']} pass1: "
-                        f"unexpected S_RXA request"
-                    )
-
-                if not busy(dut):
-
-                    if st == 10:
-                        await pulse_rd(dut)
-                        continue
-
-                    return
-
-            else:
-                # Gate-level mode:
-                # bit 5 is AUX_REQ and should remain 0
-                # during pass-1.
-                if not busy(dut):
-
-                    v = int(dut.uo_out.value) & 0xFF
-
-                    if v != 0:
-                        await pulse_rd(dut)
-                        continue
-
-                    return
-
-            await RisingEdge(dut.clk)
-
-    for byte in ciphertext:
-
-        await drain()
-
-        await pulse_wr(
-            dut,
-            byte
-        )
-
-    await drain()
+    assert idx == p["n_tot"]
 
     result = await wait_done(dut)
 
