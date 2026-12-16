@@ -1,4 +1,9 @@
-# Compact Fault-Aware FO Verification for ML-KEM
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
+
+# ML-KEM Coefficient Integrity Hardware (Tiny Tapeout)
+
+- [Read the documentation for project](docs/info.md)
+
 
 Tiny Tapeout project for a compact FO-verification back-end of ML-KEM decapsulation.
 
